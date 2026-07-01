@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shack-mcp"
+version = "0.1.0"
+description = "An MCP server that lets Claude operate an amateur radio shack: APRS, satellite passes, SDR capture scheduling, and FT8/WSPR band monitoring."
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = [
+    "mcp>=1.2",
+    "httpx>=0.27",
+    "skyfield>=1.49",
+    "sgp4>=2.23",
+    "aprslib>=0.7",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+shack = "shack_mcp.main:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+addopts = "-m 'not challenge' -q"
+markers = [
+    "challenge: operator teaching challenges (run with: pytest -m challenge)",
+]
