@@ -33,3 +33,7 @@ addopts = "-m 'not challenge' -q"
 markers = [
     "challenge: operator teaching challenges (run with: pytest -m challenge)",
 ]
+filterwarnings = [
+    # upstream aprslib still calls datetime.utcnow(); not ours to fix here
+    "ignore:datetime.datetime.utcnow:DeprecationWarning:aprslib.*",
+]
