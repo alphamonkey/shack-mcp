@@ -33,8 +33,11 @@ class TestSearchAprs:
             rows[0]
         )
 
-    def test_old_window_returns_nothing(self, conn):
-        assert search_aprs(conn, since=_hours_ago(0.001)) == []
+    def test_future_window_returns_nothing(self, conn):
+        # Replay end-anchors to a floored 30 s boundary, so "very recent" is
+        # ambiguous by up to 30 s. A future cutoff is unambiguously empty.
+        future = datetime.now(UTC) + timedelta(minutes=1)
+        assert search_aprs(conn, since=future) == []
 
     def test_callsign_filter_matches_base_call(self, conn):
         rows = search_aprs(conn, since=_hours_ago(2), callsign="K6XYZ")
