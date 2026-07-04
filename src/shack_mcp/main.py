@@ -5,6 +5,7 @@ be read by learners: no decorator magic between you and sys.argv.
 """
 
 import argparse
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,6 +68,47 @@ def _cmd_collect_replay(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_collect_aprs(args: argparse.Namespace) -> int:
+    from shack_mcp.collectors.aprs import make_aprs_collector
+    from shack_mcp.config import load_config
+
+    cfg = load_config()
+    conn = connect(args.db)
+    try:
+        init_db(conn)
+        collector = make_aprs_collector(conn, cfg, kiss=args.kiss)
+        n = collector.run()
+        print(f"aprs collector stopped after {n} new frames")
+    finally:
+        conn.close()
+    return 0
+
+
+def _cmd_fixtures_import(args: argparse.Namespace) -> int:
+    from shack_mcp.config import load_config
+    from shack_mcp.fixtures import dump_to_fixture
+
+    data = Path(args.file).read_bytes()
+    entries, stats = dump_to_fixture(data, fmt=args.format, spacing=args.spacing)
+
+    if args.out:
+        out = Path(args.out)
+    else:
+        cfg = load_config()
+        out = Path(cfg.fixtures_dir) / "aprs" / (Path(args.file).stem + ".jsonl")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w") as fh:
+        for entry in entries:
+            fh.write(json.dumps(entry) + "\n")
+
+    print(f"{args.file}: {stats.frames} AX.25 frames recovered")
+    print(f"  {stats.converted} converted to TNC2 ({stats.frames - stats.converted} non-UI/F0 dropped)")
+    print(f"  {stats.aprs} parse as APRS and will replay into the DB")
+    print(f"wrote {out}")
+    print("note: real captures carry real callsigns — think before committing this file")
+    return 0
+
+
 def _cmd_mcp(_args: argparse.Namespace) -> int:
     from shack_mcp.server.app import run
 
@@ -123,6 +165,28 @@ def cli(argv: list[str] | None = None) -> int:
     replay.add_argument("--speed", type=float, default=60.0,
                         help="1=realtime, 60=minute/sec, 0=instant")
     replay.set_defaults(func=_cmd_collect_replay)
+
+    aprs = collect_sub.add_parser("aprs", help="live APRS via rtl_fm|direwolf")
+    aprs.add_argument("--db", default="shack.db")
+    aprs.add_argument(
+        "--kiss",
+        metavar="HOST:PORT",
+        help="attach to an existing KISS TNC instead of spawning rtl_fm|direwolf",
+    )
+    aprs.set_defaults(func=_cmd_collect_aprs)
+
+    fixtures = sub.add_parser("fixtures", help="fixture management")
+    fx_sub = fixtures.add_subparsers(dest="fixtures_command", required=True)
+    fx_imp = fx_sub.add_parser("import", help="convert a raw packet dump to JSONL")
+    fx_imp.add_argument("file", help="raw dump to convert")
+    fx_imp.add_argument(
+        "--format", choices=("ax25fcs", "kiss"), default="ax25fcs",
+        help="ax25fcs: bare frames + FCS, back to back; kiss: FEND-delimited",
+    )
+    fx_imp.add_argument("--out", help="output path (default: <fixtures_dir>/aprs/<stem>.jsonl)")
+    fx_imp.add_argument("--spacing", type=float, default=10.0,
+                        help="seconds between frames in the synthesized timeline")
+    fx_imp.set_defaults(func=_cmd_fixtures_import)
 
     mcp_cmd = sub.add_parser("mcp", help="serve MCP over stdio (for clients)")
     mcp_cmd.set_defaults(func=_cmd_mcp)

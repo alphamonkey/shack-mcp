@@ -1,0 +1,27 @@
+# shack-mcp live APRS collector: rtl_fm | direwolf | KISS TCP -> shack.db
+#
+# Install (system unit):
+#   sudo cp deploy/shack-aprs.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now shack-aprs
+#
+# Unit-file changes need the copy + daemon-reload again; code changes only
+# need `systemctl restart shack-aprs`. USB access to the dongle comes from
+# the udev rules shipped by the rtl-sdr package (plugdev group).
+
+[Unit]
+Description=shack-mcp live APRS collector
+Documentation=https://github.com/joshedson/shack-mcp
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/Projects/shack-mcp
+ExecStart=/home/pi/Projects/shack-mcp/.venv/bin/shack collect aprs --db /home/pi/Projects/shack-mcp/shack.db
+# The collector exits non-zero if another owner holds the device lease
+# (e.g. M5's scheduler recording a satellite pass) — back off and retry.
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

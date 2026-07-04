@@ -25,6 +25,8 @@ class Config:
     fixtures_dir: str
     rtlsdr_serial: str
     rtlsdr_ppm: int
+    aprs_freq_hz: int
+    kiss_port: int
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Config":
@@ -42,6 +44,8 @@ class Config:
             fixtures_dir=env.get("SHACK_FIXTURES_DIR", "fixtures"),
             rtlsdr_serial=env.get("SHACK_RTLSDR_SERIAL", "00000001"),
             rtlsdr_ppm=int(env.get("SHACK_RTLSDR_PPM", "0")),
+            aprs_freq_hz=int(env.get("SHACK_APRS_FREQ_HZ", "144390000")),
+            kiss_port=int(env.get("SHACK_KISS_PORT", "8001")),
         )
 
 
