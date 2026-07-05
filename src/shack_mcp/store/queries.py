@@ -98,6 +98,21 @@ def aprs_stations(conn, since: datetime) -> list[dict[str, Any]]:
     return stations
 
 
+def latest_tles(conn) -> dict[int, "Tle"]:
+    """Newest element set per satellite, keyed by NORAD id."""
+    from shack_mcp.sky.tle_source import Tle
+
+    rows = conn.execute(
+        """SELECT norad_id, name, epoch, line1, line2
+           FROM tles t
+           WHERE epoch = (SELECT MAX(epoch) FROM tles WHERE norad_id = t.norad_id)"""
+    ).fetchall()
+    return {
+        norad: Tle(norad, name, datetime.fromisoformat(epoch), l1, l2)
+        for norad, name, epoch, l1, l2 in rows
+    }
+
+
 def shack_status(conn) -> dict[str, Any]:
     """Row counts + collector liveness — feeds shack://status and `shack status`."""
     tables = ("aprs_frames", "spots", "tles", "passes", "captures", "commands")

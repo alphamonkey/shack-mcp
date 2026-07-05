@@ -36,4 +36,6 @@ markers = [
 filterwarnings = [
     # upstream aprslib still calls datetime.utcnow(); not ours to fix here
     "ignore:datetime.datetime.utcnow:DeprecationWarning:aprslib.*",
+    # skyfield searchlib mutates array dtype; deprecated by NumPy 2.5, upstream issue
+    "ignore:Setting the dtype on a NumPy array:DeprecationWarning:skyfield.*",
 ]

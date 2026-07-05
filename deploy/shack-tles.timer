@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily shack-mcp TLE refresh
+
+[Timer]
+# Once a day with jitter — LEO elements only change meaningfully a few
+# times a day, and Celestrak asks bulk users to be gentle.
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

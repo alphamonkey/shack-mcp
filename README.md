@@ -2,7 +2,7 @@
 
 **Give Claude a ham radio.** An [MCP](https://modelcontextprotocol.io) server that lets an LLM operate an amateur radio shack: query live APRS traffic, predict satellite passes, schedule SDR captures, and monitor FT8/WSPR band activity.
 
-> Status: under construction. Done: M1 (storage core), M2 (zero-hardware replay demo), M3 (live APRS: rtl_fm → direwolf → KISS TCP, plus `shack fixtures import` for your old packet dumps). Next: M4 satellite passes.
+> Status: under construction. Done: M1 (storage core), M2 (zero-hardware replay demo), M3 (live APRS: rtl_fm → direwolf → KISS TCP, plus `shack fixtures import` for your old packet dumps), M4 (Celestrak TLEs, pass prediction, Doppler — `predict_passes` over MCP). Next: M5 capture scheduling + hardware arbitration.
 
 ## Why
 

@@ -79,6 +79,96 @@ def get_aprs_stations(since_hours: float = 1.0) -> list[dict[str, Any]]:
 
 
 @mcp.tool()
+def predict_passes(
+    satellite: str,
+    hours: float = 24.0,
+    min_elevation_deg: float = 10.0,
+    freq_hz: int | None = None,
+) -> list[dict[str, Any]]:
+    """Predict upcoming passes of a satellite over this station.
+
+    Call this for "when is the next ISS pass", "can I work AO-91 tonight",
+    or any antenna/schedule planning. `satellite` is a NORAD id ("25544")
+    or a case-insensitive name fragment ("iss", "ao-91"); an ambiguous
+    fragment fails with the candidate list. Times are UTC. Pass `freq_hz`
+    (e.g. 145800000) to include Doppler-corrected tuning at AOS/TCA/LOS.
+    min_elevation_deg=10 hides horizon-scraping passes; raise it to 30+ for
+    "worth grabbing the Arrow" quality. If results seem off, check
+    tle_age_days — stale elements mean stale predictions (refresh with the
+    `shack tles refresh` CLI; TLE fetching is not a server-side tool).
+    """
+    from shack_mcp.sky.doppler import doppler_shift_hz
+    from shack_mcp.sky.passes import predict_passes as predict
+    from shack_mcp.sky.tle_source import match_satellite
+
+    cfg = load_config()
+    now = datetime.now(UTC)
+    with _db() as conn:
+        tles = queries.latest_tles(conn)
+
+    matches = match_satellite(tles, satellite)
+    if not matches:
+        raise ValueError(
+            f"no TLE matches {satellite!r} — is the tles table empty? "
+            "(run: shack tles refresh)"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f"{satellite!r} is ambiguous: {sorted(t.name for t in matches)}"
+        )
+
+    tle = matches[0]
+    out = []
+    for p in predict(
+        tle, cfg.lat, cfg.lon, cfg.alt_m,
+        start=now, hours=hours, min_elevation_deg=min_elevation_deg,
+    ):
+        row: dict[str, Any] = {
+            "satellite": p.name,
+            "norad_id": p.norad_id,
+            "aos_utc": p.aos_utc.isoformat(),
+            "tca_utc": p.tca_utc.isoformat(),
+            "los_utc": p.los_utc.isoformat(),
+            "duration_s": int((p.los_utc - p.aos_utc).total_seconds()),
+            "max_elevation_deg": p.max_el_deg,
+            "aos_azimuth_deg": p.aos_az_deg,
+            "los_azimuth_deg": p.los_az_deg,
+            "tle_age_days": round((now - tle.epoch).total_seconds() / 86400, 1),
+        }
+        if freq_hz:
+            row["doppler_hz"] = {
+                "aos": round(doppler_shift_hz(tle, cfg.lat, cfg.lon, cfg.alt_m, at=p.aos_utc, freq_hz=freq_hz)),
+                "tca": round(doppler_shift_hz(tle, cfg.lat, cfg.lon, cfg.alt_m, at=p.tca_utc, freq_hz=freq_hz)),
+                "los": round(doppler_shift_hz(tle, cfg.lat, cfg.lon, cfg.alt_m, at=p.los_utc, freq_hz=freq_hz)),
+            }
+        out.append(row)
+    return out
+
+
+@mcp.resource("shack://satellites")
+def satellites_resource() -> str:
+    """Satellites this station can predict: latest TLE per bird with age.
+
+    Read this to learn which satellite names predict_passes will accept
+    and whether the element sets are fresh (age > ~7 days degrades LEO
+    predictions; refresh via the `shack tles refresh` CLI).
+    """
+    now = datetime.now(UTC)
+    with _db() as conn:
+        tles = queries.latest_tles(conn)
+    sats = [
+        {
+            "name": t.name,
+            "norad_id": t.norad_id,
+            "tle_epoch": t.epoch.isoformat(),
+            "tle_age_days": round((now - t.epoch).total_seconds() / 86400, 1),
+        }
+        for t in sorted(tles.values(), key=lambda t: t.name)
+    ]
+    return json.dumps({"count": len(sats), "satellites": sats}, indent=2)
+
+
+@mcp.tool()
 def get_shack_status() -> dict[str, Any]:
     """Report shack health: per-table row counts and collector liveness.
 
