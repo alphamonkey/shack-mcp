@@ -54,3 +54,29 @@ def test_status_resource_is_json(shack_db):
     doc = json.loads(status_resource())
     assert doc["rows"]["aprs_frames"] == 18
     assert doc["collectors"][0]["collector"] == "replay"
+
+
+def test_get_shack_status_tool_mirrors_resource(shack_db):
+    # Field lesson: a model asked "is the shack up?" reached for lsusb before
+    # an MCP *resource*. Status is deliberately exposed as a tool too.
+    from shack_mcp.server.app import get_shack_status, status_resource
+
+    assert get_shack_status() == json.loads(status_resource())
+
+
+def test_unknown_tool_args_are_rejected(shack_db):
+    # Field lesson #2: `hours=10` (wrong name) was silently dropped and the
+    # 1-hour default answered instead. Unknown args must fail loudly. This
+    # test is the canary for the SDK-internals hardening in app.py — if an
+    # mcp upgrade changes ArgModelBase behavior, this is what breaks.
+    from shack_mcp.server.app import mcp
+
+    with pytest.raises(Exception, match="hours"):
+        asyncio.run(mcp.call_tool("search_aprs", {"hours": 10}))
+
+
+def test_correct_tool_args_still_work_through_validation(shack_db):
+    from shack_mcp.server.app import mcp
+
+    _content, structured = asyncio.run(mcp.call_tool("search_aprs", {"since_hours": 2.0}))
+    assert len(structured["result"]) == 18

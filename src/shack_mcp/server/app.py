@@ -78,11 +78,51 @@ def get_aprs_stations(since_hours: float = 1.0) -> list[dict[str, Any]]:
         return queries.aprs_stations(conn, since=_since(since_hours))
 
 
+@mcp.tool()
+def get_shack_status() -> dict[str, Any]:
+    """Report shack health: per-table row counts and collector liveness.
+
+    Call this FIRST when asked whether the shack, its collectors, or its
+    radio hardware are up/running, or when other tools return stale or empty
+    data — before any shell-level debugging (ps, lsusb, journalctl).
+    A collector is alive if it heartbeated within the last 60 s. Note this
+    reports effect, not cause: a dead 'aprs' collector usually means its
+    radio chain (dongle/rtl_fm/direwolf) stopped, but says nothing about why.
+    """
+    with _db() as conn:
+        return queries.shack_status(conn)
+
+
 @mcp.resource("shack://status")
 def status_resource() -> str:
-    """Live shack health: table row counts and collector liveness/heartbeats."""
+    """Live shack health: table row counts and collector liveness/heartbeats.
+
+    Read this when asked for the status or health of the shack, its
+    collectors, or its radio hardware — before shell-level debugging.
+    Liveness means a heartbeat within 60 s; it reports effect, not cause.
+    (Same payload as the get_shack_status tool, kept as a resource so client
+    apps can attach it as ambient context.)
+    """
     with _db() as conn:
         return json.dumps(queries.shack_status(conn), indent=2)
+
+
+def _forbid_unknown_args() -> None:
+    """Make every tool reject unknown arguments instead of ignoring them.
+
+    The SDK's generated argument models default to pydantic's extra="ignore",
+    so a mistyped parameter name (hours vs since_hours) silently falls back
+    to defaults — the worst failure mode for a model-facing API: plausible,
+    wrong data. This reaches into SDK internals on purpose;
+    tests/test_server.py::test_unknown_tool_args_are_rejected is the canary
+    if an mcp upgrade moves the furniture.
+    """
+    for tool in mcp._tool_manager.list_tools():
+        tool.fn_metadata.arg_model.model_config["extra"] = "forbid"
+        tool.fn_metadata.arg_model.model_rebuild(force=True)
+
+
+_forbid_unknown_args()
 
 
 def run() -> None:

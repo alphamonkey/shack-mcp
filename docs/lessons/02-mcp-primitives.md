@@ -9,8 +9,10 @@ MCP gives a server three ways to surface capability, and they map to who initiat
 | Primitive | Initiated by | Our examples |
 |---|---|---|
 | **Tool** | the model, mid-reasoning | `search_aprs`, `get_aprs_stations` |
-| **Resource** | the client app (attached as context) | `shack://status` |
+| **Resource** | the client app (attached as context) | `shack://status`¹ |
 | **Prompt** | the user (a canned workflow) | `whats_on_the_air` (M7) |
+
+¹ *Since M3, status is also mirrored as the `get_shack_status` tool — see the field notes below for why the pure taxonomy lost that argument.*
 
 Most servers ship only tools. Using all three is a design statement: *tools* for parameterized questions the model formulates itself, *resources* for ambient context that should be cheap to attach ("what state is the shack in?"), *prompts* for repeatable operator workflows that deserve a name. When you design your next agent system, this taxonomy — model-initiated vs app-attached vs user-invoked — is worth stealing even outside MCP.
 
@@ -35,6 +37,14 @@ The replay collector feeds *TNC2 text* through the exact parser the live KISS ch
 Frame identity hashes a 30-second time bucket (Lesson 01). The fixture contains digipeated duplicates 5.5 s apart — whether both copies land in the *same* bucket depends on where the bucket boundary falls, which depends on when you run the replay. Unhandled, the demo would nondeterministically show 18 or 19 rows.
 
 The fix is one line in `collectors/replay.py`: the replay timeline is end-anchored to a timestamp **floored to a 30-second boundary**, pinning every fixture frame to a fixed position inside its bucket. Determinism in tests isn't found, it's *designed*. When a test of yours flakes, look for the un-floored clock.
+
+## Field notes, one week in
+
+Two real client failures during M3's first days on air, both fixed at the schema layer — worth more than the taxonomy above:
+
+**1. Nobody reads resources.** With the dongle deliberately unplugged, a Claude Code instance asked "is the shack up?" reached for `lsusb` before MCP. Models treat *tools* as things they do and *resources* as furniture the app may or may not have put in the room. The taxonomy is still right — resources are app-attached context — but operationally critical state can't live only there. Status is now deliberately **both**: the `shack://status` resource for ambient attachment, and a `get_shack_status` tool (with a "call this FIRST, before ps/lsusb" docstring) for model-initiated checks. If your server has one piece of state that answers "is anything wrong?", mirror it as a tool.
+
+**2. Unknown arguments must fail loudly.** The server's own author queried `search_aprs` with `hours=10` two days after writing it — the parameter is `since_hours`, and the SDK's generated pydantic models default to silently *ignoring* unknown fields. Result: the 1-hour default answered a 10-hour question with plausible, wrong data, and nothing flagged it. `app.py` now rebuilds every tool's argument model with `extra="forbid"`. The general rule: a model-facing API will be called from memory, by something that half-remembers the schema, forever. Design for that caller — reject what you don't recognize, because "ignored" is indistinguishable from "worked".
 
 ## Your challenge
 
