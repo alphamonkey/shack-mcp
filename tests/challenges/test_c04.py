@@ -28,6 +28,13 @@ class TestElevationCrossings:
         assert elevation_crossings([(0.0, 5.0), (60.0, -5.0)], 0.0) == []
         assert elevation_crossings([(0.0, -5.0), (60.0, 5.0)], 0.0) == []
 
+    def test_sample_exactly_at_threshold_counts_as_above(self):
+        # Grazing the threshold on the way up must not split the pass:
+        # the (10, 0.0) sample is "above", so this is ONE pass, not a
+        # zero-length phantom plus a second one.
+        samples = [(0.0, -5.0), (10.0, 0.0), (20.0, 5.0), (30.0, -5.0)]
+        assert elevation_crossings(samples, threshold=0.0) == [(10.0, 25.0)]
+
     def test_multiple_passes_stay_paired(self):
         samples = [
             (0.0, -1.0), (10.0, 1.0), (20.0, -1.0),
