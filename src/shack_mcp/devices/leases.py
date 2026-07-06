@@ -1,12 +1,23 @@
-"""Device leases, M3 edition: single owner, heartbeat, stale-steal.
+"""Device leases, M5 edition: priorities + cooperative preemption.
 
-The claim runs inside BEGIN IMMEDIATE so two collectors racing for the
-same dongle serialize on SQLite's write lock — check-then-write is atomic
-or it is a lie. A lease whose heartbeat is older than LEASE_STALE_S is
-treated as abandoned (owner crashed without release) and may be taken.
+One RTL-SDR tunes one place at a time, and several collectors want it.
+The rules (Lesson 05):
 
-M5 extends this with priorities and a preemption mailbox; the schema
-already carries those columns.
+- The claim decision is a pure function, `lease_decision` — grant if free,
+  yours already, or the holder's heartbeat has gone stale (crashed owners
+  never block the device forever); otherwise a higher-priority requester
+  gets "preempt" and everyone else "wait".
+- Preemption is COOPERATIVE. Nobody yanks a lease from a live owner —
+  the requester leaves a note in the lease row's mailbox columns
+  (preempt_requested_by/preempt_priority) and keeps retrying. The holder
+  polls `preempt_requested()`, finishes its atom of work, releases, and
+  waits its turn to reclaim. The stale-heartbeat steal is the backstop
+  when a holder dies mid-yield.
+- Everything runs inside BEGIN IMMEDIATE: check-then-write is atomic or
+  it is a lie.
+
+Standard priorities: sat_capture(90) > operator_manual(70) >
+aprs_ambient(50) > hf_rotation(30).
 """
 
 import sqlite3
@@ -15,7 +26,34 @@ from typing import Callable
 
 LEASE_STALE_S = 60
 
+PRIORITY = {
+    "sat_capture": 90,
+    "operator_manual": 70,
+    "aprs_ambient": 50,
+    "hf_rotation": 30,
+}
+
 _now = lambda: datetime.now(UTC)  # noqa: E731 — default injectable clock
+
+
+def lease_decision(
+    holder: str | None,
+    holder_priority: int | None,
+    heartbeat_age_s: float | None,
+    requester: str,
+    priority: int,
+) -> str:
+    """The priority matrix: 'grant', 'preempt', or 'wait'.
+
+    Pure and side-effect free — challenge c05 has you rebuild it.
+    """
+    if holder is None or holder == requester:
+        return "grant"
+    if heartbeat_age_s is not None and heartbeat_age_s >= LEASE_STALE_S:
+        return "grant"  # stale steal: the holder stopped breathing
+    if priority > (holder_priority or 0):
+        return "preempt"
+    return "wait"
 
 
 def ensure_device(
@@ -34,18 +72,31 @@ def acquire(
     priority: int = 50,
     now_fn: Callable[[], datetime] = _now,
 ) -> bool:
-    """Claim the device. True on success (including re-acquire by owner)."""
+    """Claim the device. On 'preempt' the mailbox note is left and False
+    returned — retry after the holder yields."""
     now = now_fn()
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute(
-            "SELECT owner, heartbeat_at FROM leases WHERE device_id = ?",
+            "SELECT owner, priority, heartbeat_at FROM leases WHERE device_id = ?",
             (device_id,),
         ).fetchone()
-        if row is not None and row[0] != owner:
-            age = (now - datetime.fromisoformat(row[1])).total_seconds()
-            if age < LEASE_STALE_S:
-                return False
+        holder = holder_prio = age = None
+        if row is not None:
+            holder, holder_prio = row[0], row[1]
+            age = (now - datetime.fromisoformat(row[2])).total_seconds()
+
+        decision = lease_decision(holder, holder_prio, age, owner, priority)
+        if decision == "preempt":
+            conn.execute(
+                """UPDATE leases SET preempt_requested_by = ?, preempt_priority = ?
+                   WHERE device_id = ?""",
+                (owner, priority, device_id),
+            )
+            return False
+        if decision == "wait":
+            return False
+
         conn.execute(
             """INSERT INTO leases (device_id, owner, priority, acquired_at, heartbeat_at)
                VALUES (?, ?, ?, ?, ?)
@@ -63,6 +114,18 @@ def acquire(
         conn.execute("COMMIT")
 
 
+def preempt_requested(
+    conn: sqlite3.Connection, device_id: str, owner: str
+) -> tuple[str, int] | None:
+    """The holder's mailbox: who wants my device, and how badly?"""
+    row = conn.execute(
+        """SELECT preempt_requested_by, preempt_priority FROM leases
+           WHERE device_id = ? AND owner = ? AND preempt_requested_by IS NOT NULL""",
+        (device_id, owner),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
 def touch(
     conn: sqlite3.Connection,
     device_id: str,
@@ -77,7 +140,39 @@ def touch(
     return cur.rowcount == 1
 
 
-def release(conn: sqlite3.Connection, device_id: str, owner: str) -> None:
-    conn.execute(
-        "DELETE FROM leases WHERE device_id = ? AND owner = ?", (device_id, owner)
-    )
+def release(
+    conn: sqlite3.Connection,
+    device_id: str,
+    owner: str,
+    now_fn: Callable[[], datetime] = _now,
+) -> None:
+    """Give the device up — or *hand it off* if someone left a preempt note.
+
+    Without the hand-off there's a livelock: the yielder's next acquire
+    grabs the freed device microseconds later, and the preemptor's polling
+    loop never wins the race. Transferring the lease directly to the
+    requester makes yield->takeover deterministic. (Found by the threaded
+    arbitration test; the single-threaded one couldn't see it.)
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            """SELECT preempt_requested_by, preempt_priority FROM leases
+               WHERE device_id = ? AND owner = ?""",
+            (device_id, owner),
+        ).fetchone()
+        if row is None:
+            return
+        requester, req_priority = row
+        if requester is None:
+            conn.execute("DELETE FROM leases WHERE device_id = ?", (device_id,))
+            return
+        now = now_fn().isoformat()
+        conn.execute(
+            """UPDATE leases SET owner = ?, priority = ?, acquired_at = ?,
+               heartbeat_at = ?, preempt_requested_by = NULL, preempt_priority = NULL
+               WHERE device_id = ?""",
+            (requester, req_priority, now, now, device_id),
+        )
+    finally:
+        conn.execute("COMMIT")

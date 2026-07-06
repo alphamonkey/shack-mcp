@@ -9,7 +9,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from shack_mcp.devices.leases import LEASE_STALE_S, acquire, ensure_device, release, touch
+from shack_mcp.devices.leases import (
+    LEASE_STALE_S,
+    PRIORITY,
+    acquire,
+    ensure_device,
+    lease_decision,
+    preempt_requested,
+    release,
+    touch,
+)
 from shack_mcp.store.db import connect, init_db
 
 
@@ -46,6 +55,55 @@ class TestAcquire:
         assert acquire(conn, "rtlsdr-0", owner="scheduler") is True
         row = conn.execute("SELECT owner FROM leases WHERE device_id='rtlsdr-0'").fetchone()
         assert row == ("scheduler",)
+
+
+class TestLeaseDecision:
+    """The pure priority matrix — challenge c05 rebuilds this."""
+
+    def test_free_grants(self):
+        assert lease_decision(None, None, None, "aprs", 50) == "grant"
+
+    def test_own_lease_grants(self):
+        assert lease_decision("aprs", 50, 5.0, "aprs", 50) == "grant"
+
+    def test_stale_grants(self):
+        assert lease_decision("aprs", 50, LEASE_STALE_S + 1, "hfmon", 30) == "grant"
+
+    def test_higher_priority_preempts(self):
+        assert lease_decision("aprs", 50, 5.0, "scheduler", 90) == "preempt"
+
+    def test_equal_priority_waits(self):
+        assert lease_decision("aprs", 50, 5.0, "other", 50) == "wait"
+
+    def test_lower_priority_waits(self):
+        assert lease_decision("aprs", 50, 5.0, "hfmon", 30) == "wait"
+
+
+class TestPreemption:
+    def test_higher_priority_leaves_a_note(self, conn):
+        acquire(conn, "rtlsdr-0", owner="aprs", priority=PRIORITY["aprs_ambient"])
+        ok = acquire(conn, "rtlsdr-0", owner="scheduler", priority=PRIORITY["sat_capture"])
+        assert ok is False  # cooperative: no yank, just a mailbox note
+        assert preempt_requested(conn, "rtlsdr-0", owner="aprs") == ("scheduler", 90)
+
+    def test_lower_priority_leaves_no_note(self, conn):
+        acquire(conn, "rtlsdr-0", owner="aprs", priority=50)
+        acquire(conn, "rtlsdr-0", owner="hfmon", priority=30)
+        assert preempt_requested(conn, "rtlsdr-0", owner="aprs") is None
+
+    def test_note_is_for_the_holder_only(self, conn):
+        acquire(conn, "rtlsdr-0", owner="aprs", priority=50)
+        acquire(conn, "rtlsdr-0", owner="scheduler", priority=90)
+        assert preempt_requested(conn, "rtlsdr-0", owner="scheduler") is None
+
+    def test_yield_then_take_clears_the_note(self, conn):
+        acquire(conn, "rtlsdr-0", owner="aprs", priority=50)
+        acquire(conn, "rtlsdr-0", owner="scheduler", priority=90)
+        release(conn, "rtlsdr-0", owner="aprs")  # holder yields
+        assert acquire(conn, "rtlsdr-0", owner="scheduler", priority=90) is True
+        assert preempt_requested(conn, "rtlsdr-0", owner="scheduler") is None
+        row = conn.execute("SELECT owner, priority FROM leases").fetchone()
+        assert row == ("scheduler", 90)
 
 
 class TestTouchAndRelease:

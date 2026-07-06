@@ -27,6 +27,7 @@ class Config:
     rtlsdr_ppm: int
     aprs_freq_hz: int
     kiss_port: int
+    wav_dir: str
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Config":
@@ -46,6 +47,7 @@ class Config:
             rtlsdr_ppm=int(env.get("SHACK_RTLSDR_PPM", "0")),
             aprs_freq_hz=int(env.get("SHACK_APRS_FREQ_HZ", "144390000")),
             kiss_port=int(env.get("SHACK_KISS_PORT", "8001")),
+            wav_dir=env.get("SHACK_WAV_DIR", "captures"),
         )
 
 

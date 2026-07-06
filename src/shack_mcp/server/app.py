@@ -16,6 +16,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from shack_mcp.commands import captures as captures_mod
 from shack_mcp.config import load_config
 from shack_mcp.store import queries
 from shack_mcp.store.db import connect
@@ -166,6 +167,120 @@ def satellites_resource() -> str:
         for t in sorted(tles.values(), key=lambda t: t.name)
     ]
     return json.dumps({"count": len(sats), "satellites": sats}, indent=2)
+
+
+@mcp.tool()
+def schedule_capture(
+    freq_hz: int,
+    start_utc: str,
+    duration_s: int,
+    priority: int = 90,
+    pass_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Schedule an RF recording (e.g. an ISS pass from predict_passes).
+
+    Call this after choosing a pass: start_utc is ISO 8601 UTC (use the
+    AOS), duration_s the pass length. The scheduler daemon preempts ambient
+    listening, records a WAV, and hands the radio back. Overlapping the
+    existing schedule fails with the conflicting capture ids — cancel first
+    or pick another pass. Pass an idempotency_key (the pass_id works well)
+    so a retried call returns the same capture instead of double-booking.
+    Priorities: 90 satellite, 70 operator request. Status flows
+    scheduled -> recording -> done (wav_path) | failed (error).
+    """
+    start = datetime.fromisoformat(start_utc)
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    if start <= datetime.now(UTC):
+        raise ValueError(f"start_utc {start.isoformat()} is in the past")
+    if not 1 <= duration_s <= 3600:
+        raise ValueError("duration_s must be 1..3600")
+
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")  # conflict check + insert, atomically
+        try:
+            if idempotency_key:
+                row = conn.execute(
+                    "SELECT capture_id FROM captures WHERE idempotency_key = ?",
+                    (idempotency_key,),
+                ).fetchone()
+                if row:  # a retry must not collide with its own first attempt
+                    return captures_mod.get_capture(conn, row[0])
+            clashes = captures_mod.find_conflicts(conn, start, duration_s)
+            if clashes:
+                ids = [c["capture_id"] for c in clashes]
+                raise ValueError(f"overlaps existing capture(s) {ids}")
+            return captures_mod.create_capture(
+                conn, freq_hz=freq_hz, start=start, duration_s=duration_s,
+                priority=priority, pass_id=pass_id, idempotency_key=idempotency_key,
+            )
+        finally:
+            conn.execute("COMMIT")
+
+
+@mcp.tool()
+def cancel_capture(capture_id: str) -> dict[str, Any]:
+    """Cancel a *scheduled* capture. Fails once recording has started —
+    by then the radio is already committed."""
+    with _db() as conn:
+        if not captures_mod.cancel_capture(conn, capture_id):
+            cap = captures_mod.get_capture(conn, capture_id)
+            state = cap["status"] if cap else "unknown capture_id"
+            raise ValueError(f"cannot cancel: {state}")
+        return captures_mod.get_capture(conn, capture_id)
+
+
+@mcp.tool()
+def list_captures(status: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+    """Recent captures, newest first. Filter by status: scheduled |
+    recording | done | failed | cancelled. done rows carry wav_path."""
+    with _db() as conn:
+        return captures_mod.list_captures(conn, status=status, limit=limit)
+
+
+@mcp.tool()
+def get_device_leases() -> list[dict[str, Any]]:
+    """Who holds each radio right now, and who is asking for it.
+
+    Call this to explain arbitration ("why did APRS stop?"): a fresh
+    lease with preempt_requested_by set means a hand-off is in progress.
+    """
+    now = datetime.now(UTC)
+    with _db() as conn:
+        rows = conn.execute(
+            """SELECT device_id, owner, priority, heartbeat_at,
+                      preempt_requested_by, preempt_priority FROM leases"""
+        ).fetchall()
+    return [
+        {
+            "device_id": d, "owner": o, "priority": p,
+            "heartbeat_age_s": round((now - datetime.fromisoformat(hb)).total_seconds(), 1),
+            "preempt_requested_by": prb, "preempt_priority": prp,
+        }
+        for d, o, p, hb, prb, prp in rows
+    ]
+
+
+@mcp.tool()
+def refresh_tles(group: str = "amateur", idempotency_key: str | None = None) -> dict[str, Any]:
+    """Ask the scheduler daemon to fetch fresh TLEs from Celestrak.
+
+    Returns a pending command_id immediately — the fetch happens in the
+    scheduler collector (this server never touches the network). Verify
+    later via shack://satellites ages. No-op protection: pass an
+    idempotency_key to make retries return the same command.
+    """
+    from shack_mcp.commands.queue import enqueue
+
+    with _db() as conn:
+        cid = enqueue(conn, target="scheduler", verb="refresh_tles",
+                      params={"group": group}, idempotency_key=idempotency_key)
+        status = conn.execute(
+            "SELECT status FROM commands WHERE command_id = ?", (cid,)
+        ).fetchone()[0]
+    return {"command_id": cid, "status": status,
+            "note": "executed by the scheduler collector; check shack://satellites for fresh epochs"}
 
 
 @mcp.tool()

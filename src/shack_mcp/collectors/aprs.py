@@ -20,11 +20,19 @@ from shack_mcp.collectors.base import Collector
 from shack_mcp.decode.aprs import parse_tnc2
 from shack_mcp.decode.ax25 import ax25_to_tnc2
 from shack_mcp.decode.kiss import KissDeframer
-from shack_mcp.devices.leases import acquire, ensure_device, release, touch
+from shack_mcp.devices.leases import (
+    PRIORITY,
+    acquire,
+    ensure_device,
+    preempt_requested,
+    release,
+    touch,
+)
 from shack_mcp.store.db import insert_frame
 
 DEFAULT_DEVICE = "rtlsdr-0"
 HEARTBEAT_S = 15
+WAIT_POLL_S = 2.0
 
 
 class FrameSource(Protocol):
@@ -90,45 +98,71 @@ class AprsCollector(Collector):
         frame_source: FrameSource,
         decoder=None,  # optional DirewolfDecoder; None when using an external TNC
         device_id: str = DEFAULT_DEVICE,
+        priority: int = PRIORITY["aprs_ambient"],
         heartbeat_s: float = HEARTBEAT_S,
+        wait_poll_s: float = WAIT_POLL_S,
+        sleep_fn: Callable[[float], None] = time.sleep,
         now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
         super().__init__(conn)
         self.frame_source = frame_source
         self.decoder = decoder
         self.device_id = device_id
+        self.priority = priority
         self.heartbeat_s = heartbeat_s
+        self.wait_poll_s = wait_poll_s
+        self.sleep_fn = sleep_fn
         self.now_fn = now_fn
 
     def work(self) -> int:
-        ensure_device(self.conn, self.device_id, driver="rtlsdr")
-        if not acquire(self.conn, self.device_id, owner=self.name):
-            holder = self.conn.execute(
-                "SELECT owner FROM leases WHERE device_id = ?", (self.device_id,)
-            ).fetchone()[0]
-            raise RuntimeError(f"{self.device_id} is leased by {holder!r}")
+        """Listen; yield the radio when outranked; reclaim and resume.
 
-        if self.decoder is not None:
-            self.decoder.start()
+        Ambient listening is the lowest-stakes user of the dongle, so this
+        loop is the cooperative half of Lesson 05: it checks the preemption
+        mailbox every frame/idle-tick, tears down its own RF chain, and
+        polls politely until the device frees up again. A naturally
+        exhausted frame source (fixture done, TNC hung up) still ends the
+        run — under systemd that exit is the restart signal.
+        """
+        ensure_device(self.conn, self.device_id, driver="rtlsdr")
         inserted = seen = 0
-        last_beat = 0.0
-        try:
-            for ax25 in self.frame_source.frames():
-                if self._stop:
-                    break
-                if ax25 is not None:
-                    seen += 1
-                    frame = self._to_frame(ax25)
-                    if frame is not None and insert_frame(self.conn, frame):
-                        inserted += 1
-                if time.monotonic() - last_beat >= self.heartbeat_s:
-                    self.heartbeat({"phase": "listening", "seen": seen, "inserted": inserted})
-                    touch(self.conn, self.device_id, owner=self.name)
-                    last_beat = time.monotonic()
-        finally:
+        last_beat = -1e9
+
+        def beat(phase: str) -> None:
+            nonlocal last_beat
+            if time.monotonic() - last_beat >= self.heartbeat_s:
+                self.heartbeat({"phase": phase, "seen": seen, "inserted": inserted})
+                touch(self.conn, self.device_id, owner=self.name)
+                last_beat = time.monotonic()
+
+        while not self._stop:
+            if not acquire(self.conn, self.device_id, owner=self.name, priority=self.priority):
+                beat("waiting")  # someone outranks us (or we just yielded)
+                self.sleep_fn(self.wait_poll_s)
+                continue
+
             if self.decoder is not None:
-                self.decoder.stop()
-            release(self.conn, self.device_id, owner=self.name)
+                self.decoder.start()
+            yielded = False
+            try:
+                for ax25 in self.frame_source.frames():
+                    if self._stop:
+                        break
+                    if preempt_requested(self.conn, self.device_id, owner=self.name):
+                        yielded = True  # finish nothing mid-frame; just hand over
+                        break
+                    if ax25 is not None:
+                        seen += 1
+                        frame = self._to_frame(ax25)
+                        if frame is not None and insert_frame(self.conn, frame):
+                            inserted += 1
+                    beat("listening")
+            finally:
+                if self.decoder is not None:
+                    self.decoder.stop()
+                release(self.conn, self.device_id, owner=self.name)
+            if not yielded and not self._stop:
+                break  # frame source ended for real
         return inserted
 
     def _to_frame(self, ax25: bytes):

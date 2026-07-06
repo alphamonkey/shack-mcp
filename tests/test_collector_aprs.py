@@ -12,7 +12,7 @@ import pytest
 from shack_mcp.collectors.aprs import AprsCollector, KissTcpFrameSource
 from shack_mcp.decode.ax25 import encode_ui_frame
 from shack_mcp.decode.kiss import FEND
-from shack_mcp.devices.leases import acquire
+from shack_mcp.devices.leases import acquire, release
 from shack_mcp.store.db import connect, init_db
 
 POS_INFO = b"!3745.60N/12226.90W>heading home"
@@ -64,10 +64,59 @@ class TestAprsCollector:
         n = AprsCollector(conn, ListFrameSource([netrom, aprs])).work()
         assert n == 1
 
-    def test_refuses_to_start_without_lease(self, conn):
-        acquire(conn, "rtlsdr-0", owner="scheduler")
-        with pytest.raises(RuntimeError, match="scheduler"):
-            AprsCollector(conn, ListFrameSource([])).work()
+    def test_waits_politely_when_outranked(self, conn):
+        # M5: a held lease means "wait", not "crash" — the scheduler will
+        # give the dongle back after its capture.
+        acquire(conn, "rtlsdr-0", owner="scheduler", priority=90)
+        collector = AprsCollector(conn, ListFrameSource([b"x"]), heartbeat_s=0)
+        collector.sleep_fn = lambda _s: collector.stop()  # one wait cycle, then out
+        assert collector.work() == 0
+        state = conn.execute(
+            "SELECT state_json FROM collector_heartbeats WHERE collector='aprs'"
+        ).fetchone()[0]
+        assert "waiting" in state
+
+    def test_yields_on_preempt_and_resumes(self, conn):
+        events: list[str] = []
+
+        class FakeDecoder:
+            def start(self):
+                events.append("start")
+
+            def stop(self):
+                events.append("stop")
+
+        outer = conn
+
+        class NoteDroppingSource:
+            """Idle ticks; a 'scheduler' preempt note lands on the 3rd."""
+
+            def __init__(self):
+                self.calls = 0
+                self.ticks = 0
+
+            def frames(self):
+                self.calls += 1
+                if self.calls > 1:
+                    return  # second session: end naturally (test exit)
+                while True:
+                    self.ticks += 1
+                    if self.ticks == 3:
+                        acquire(outer, "rtlsdr-0", owner="scheduler", priority=90)
+                    yield None
+
+        source = NoteDroppingSource()
+        collector = AprsCollector(
+            conn, source, decoder=FakeDecoder(), heartbeat_s=0, wait_poll_s=0.0,
+        )
+        # After the yield, release() hands the lease to 'scheduler', so the
+        # collector waits; this sleep_fn plays the scheduler finishing up.
+        collector.sleep_fn = lambda _s: release(conn, "rtlsdr-0", owner="scheduler")
+        collector.work()
+        # yielded (stop), then reclaimed and restarted (start), then source
+        # ended and the chain wound down (stop).
+        assert events == ["start", "stop", "start", "stop"]
+        assert conn.execute("SELECT COUNT(*) FROM leases").fetchone()[0] == 0
 
     def test_releases_lease_when_done(self, conn):
         AprsCollector(conn, ListFrameSource([])).work()

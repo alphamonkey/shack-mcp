@@ -18,8 +18,9 @@ Type=simple
 User=pi
 WorkingDirectory=/home/pi/Projects/shack-mcp
 ExecStart=/home/pi/Projects/shack-mcp/.venv/bin/shack collect aprs --db /home/pi/Projects/shack-mcp/shack.db
-# The collector exits non-zero if another owner holds the device lease
-# (e.g. M5's scheduler recording a satellite pass) — back off and retry.
+# Since M5 the collector waits politely (and yields mid-run) when the
+# scheduler outranks it for the device, so restarts here only cover real
+# crashes and RF-chain deaths (rtl_fm/direwolf exiting).
 Restart=on-failure
 RestartSec=15
 

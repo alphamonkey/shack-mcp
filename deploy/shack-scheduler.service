@@ -1,0 +1,22 @@
+# shack-mcp scheduler: executes commands + scheduled captures -> shack.db
+# Owns the high-priority side of device arbitration (preempts shack-aprs
+# for satellite passes, hands the dongle back afterward).
+#
+# Install:
+#   sudo cp deploy/shack-scheduler.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now shack-scheduler
+
+[Unit]
+Description=shack-mcp capture scheduler and command runner
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/Projects/shack-mcp
+ExecStart=/home/pi/Projects/shack-mcp/.venv/bin/shack collect scheduler --db /home/pi/Projects/shack-mcp/shack.db
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
