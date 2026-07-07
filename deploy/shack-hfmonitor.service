@@ -1,0 +1,23 @@
+# shack-mcp HF monitor: band-rotating FT8 decoder -> spots table.
+# Lowest priority radio user (hf_rotation=30): yields to everything.
+# Prerequisites: apt install wsjtx (jt9 binary), chrony/NTP within ~1 s
+# (FT8 slots are UTC-aligned; a wrong clock decodes nothing, silently).
+#
+# Install:
+#   sudo cp deploy/shack-hfmonitor.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now shack-hfmonitor
+
+[Unit]
+Description=shack-mcp FT8/WSPR band monitor
+After=network.target time-sync.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/Projects/shack-mcp
+ExecStart=/home/pi/Projects/shack-mcp/.venv/bin/shack collect hfmonitor --db /home/pi/Projects/shack-mcp/shack.db
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

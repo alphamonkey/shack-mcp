@@ -302,6 +302,86 @@ def refresh_tles(group: str = "amateur", idempotency_key: str | None = None) -> 
 
 
 @mcp.tool()
+def search_spots(
+    since_hours: float = 1.0,
+    band: str | None = None,
+    mode: str | None = None,
+    de_call: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Search decoded FT8/WSPR spots heard by the HF monitor.
+
+    Call this for "who's on 20m", "any DX heard", or per-station history
+    (de_call). band is like "20m"/"40m"; mode "ft8" | "wspr". For the
+    which-bands-are-open overview call get_band_activity instead.
+    """
+    with _db() as conn:
+        return queries.search_spots(conn, since=_since(since_hours), band=band,
+                                    mode=mode, de_call=de_call, limit=limit)
+
+
+@mcp.tool()
+def get_band_activity(since_hours: float = 1.0) -> list[dict[str, Any]]:
+    """Which HF bands are open right now, by evidence.
+
+    One row per band+mode with decode count, distinct stations, and best
+    SNR — busiest first. An empty result usually means the hfmonitor
+    collector isn't running (check get_shack_status), not that every band
+    is dead.
+    """
+    with _db() as conn:
+        return queries.band_activity(conn, since=_since(since_hours))
+
+
+@mcp.tool()
+def park_band(band: str, idempotency_key: str | None = None) -> dict[str, Any]:
+    """Pin the HF monitor to one band (stop rotating) until resume_rotation.
+
+    Use when the user wants to watch a specific band ("sit on 20m").
+    Executed by the hfmonitor collector between slots — allow ~30 s.
+    """
+    from shack_mcp.bandplan import FT8_DIAL_HZ
+
+    if band not in FT8_DIAL_HZ:
+        raise ValueError(f"unknown band {band!r}; have {sorted(FT8_DIAL_HZ)}")
+    from shack_mcp.commands.queue import enqueue
+
+    with _db() as conn:
+        cid = enqueue(conn, target="hfmonitor", verb="park_band",
+                      params={"band": band}, idempotency_key=idempotency_key)
+    return {"command_id": cid, "status": "pending", "band": band}
+
+
+@mcp.tool()
+def resume_rotation(idempotency_key: str | None = None) -> dict[str, Any]:
+    """Undo park_band: the HF monitor resumes rotating through all bands."""
+    from shack_mcp.commands.queue import enqueue
+
+    with _db() as conn:
+        cid = enqueue(conn, target="hfmonitor", verb="resume_rotation",
+                      idempotency_key=idempotency_key)
+    return {"command_id": cid, "status": "pending"}
+
+
+@mcp.resource("shack://bandplan")
+def bandplan_resource() -> str:
+    """The station's frequency knowledge: FT8/WSPR dials per band, band
+    edges, and known satellite downlinks. Read this before picking any
+    freq_hz by hand."""
+    from shack_mcp import bandplan
+
+    return json.dumps(
+        {
+            "ft8_dial_hz": bandplan.FT8_DIAL_HZ,
+            "wspr_dial_hz": bandplan.WSPR_DIAL_HZ,
+            "satellite_hz": bandplan.SATELLITE_HZ,
+            "band_edges_hz": bandplan.BAND_EDGES_HZ,
+        },
+        indent=2,
+    )
+
+
+@mcp.tool()
 def get_shack_status() -> dict[str, Any]:
     """Report shack health: per-table row counts and collector liveness.
 

@@ -16,12 +16,14 @@ class RtlFmCapture:
         sample_rate: int = 24000,
         serial: str | None = None,
         ppm: int = 0,
+        mode: str = "fm",  # "usb" for HF digital modes (M6)
         executable: str = "rtl_fm",
     ):
         self.freq_hz = freq_hz
         self.sample_rate = sample_rate
         self.serial = serial
         self.ppm = ppm
+        self.mode = mode
         self.executable = executable
         self._proc: subprocess.Popen | None = None
 
@@ -29,7 +31,7 @@ class RtlFmCapture:
         argv = [
             self.executable,
             "-f", str(self.freq_hz),
-            "-M", "fm",
+            "-M", self.mode,
             "-s", str(self.sample_rate),
         ]
         if self.serial:

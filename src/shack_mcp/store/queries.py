@@ -98,6 +98,43 @@ def aprs_stations(conn, since: datetime) -> list[dict[str, Any]]:
     return stations
 
 
+def search_spots(
+    conn,
+    since: datetime,
+    band: str | None = None,
+    mode: str | None = None,
+    de_call: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """FT8/WSPR decodes since `since`, newest first."""
+    sql = """SELECT slot_utc, mode, band, dial_freq_hz, audio_freq_hz,
+                    snr_db, dt_s, message, de_call, grid
+             FROM spots WHERE slot_utc >= ?"""
+    params: list[Any] = [since.isoformat()]
+    for col, val in (("band", band), ("mode", mode), ("de_call", de_call)):
+        if val:
+            sql += f" AND {col} = ?"
+            params.append(val)
+    sql += " ORDER BY slot_utc DESC LIMIT ?"
+    params.append(limit)
+    cols = ["slot_utc", "mode", "band", "dial_freq_hz", "audio_freq_hz",
+            "snr_db", "dt_s", "message", "de_call", "grid"]
+    return [dict(zip(cols, r)) for r in conn.execute(sql, params).fetchall()]
+
+
+def band_activity(conn, since: datetime) -> list[dict[str, Any]]:
+    """Per band+mode: decode volume, distinct stations, best signal."""
+    rows = conn.execute(
+        """SELECT band, mode, COUNT(*), COUNT(DISTINCT de_call),
+                  MAX(snr_db), MAX(slot_utc)
+           FROM spots WHERE slot_utc >= ?
+           GROUP BY band, mode ORDER BY COUNT(*) DESC""",
+        (since.isoformat(),),
+    ).fetchall()
+    cols = ["band", "mode", "spots", "stations", "best_snr_db", "latest_slot"]
+    return [dict(zip(cols, r)) for r in rows]
+
+
 def latest_tles(conn) -> dict[int, "Tle"]:
     """Newest element set per satellite, keyed by NORAD id."""
     from shack_mcp.sky.tle_source import Tle

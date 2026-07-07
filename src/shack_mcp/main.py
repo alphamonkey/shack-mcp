@@ -99,6 +99,21 @@ def _cmd_collect_scheduler(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_collect_hfmonitor(args: argparse.Namespace) -> int:
+    from shack_mcp.collectors.hfmonitor import make_hfmonitor_collector
+    from shack_mcp.config import load_config
+
+    cfg = load_config()
+    conn = connect(args.db)
+    try:
+        init_db(conn)
+        n = make_hfmonitor_collector(conn, cfg).run()
+        print(f"hf monitor stopped after {n} new spots")
+    finally:
+        conn.close()
+    return 0
+
+
 def _cmd_fixtures_import(args: argparse.Namespace) -> int:
     from shack_mcp.config import load_config
     from shack_mcp.fixtures import dump_to_fixture
@@ -258,6 +273,10 @@ def cli(argv: list[str] | None = None) -> int:
     sched = collect_sub.add_parser("scheduler", help="capture scheduler + command runner")
     sched.add_argument("--db", default="shack.db")
     sched.set_defaults(func=_cmd_collect_scheduler)
+
+    hfmon = collect_sub.add_parser("hfmonitor", help="FT8 band rotation (needs wsjtx)")
+    hfmon.add_argument("--db", default="shack.db")
+    hfmon.set_defaults(func=_cmd_collect_hfmonitor)
 
     fixtures = sub.add_parser("fixtures", help="fixture management")
     fx_sub = fixtures.add_subparsers(dest="fixtures_command", required=True)
