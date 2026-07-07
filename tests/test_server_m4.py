@@ -37,6 +37,17 @@ def test_predict_passes_by_name_fragment(sky_db):
     assert "doppler_hz" not in p  # only when a frequency is given
 
 
+def test_predict_passes_surfaces_known_downlink(sky_db):
+    # Field lesson (2026-07-07): a live ISS capture recorded 145.800 (voice)
+    # instead of 145.825 (packet) because the docstring's example was the
+    # only frequency in sight. The band plan knew better all along — now
+    # the tool serves it.
+    from shack_mcp.server.app import predict_passes
+
+    p = predict_passes("iss", hours=24.0)[0]
+    assert p["known_downlink_hz"] == 145_825_000
+
+
 def test_predict_passes_with_doppler(sky_db):
     from shack_mcp.server.app import predict_passes
 

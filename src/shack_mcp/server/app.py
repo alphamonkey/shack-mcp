@@ -37,6 +37,17 @@ def _since(hours: float) -> datetime:
     return datetime.now(UTC) - timedelta(hours=hours)
 
 
+def _known_downlink(tle_name: str) -> int | None:
+    """Band-plan downlink for a TLE name, tolerant of 'NOAA 19' vs 'NOAA-19'."""
+    from shack_mcp.bandplan import SATELLITE_HZ
+
+    canon = "".join(c for c in tle_name.lower() if c.isalnum())
+    for key, hz in SATELLITE_HZ.items():
+        if "".join(c for c in key.lower() if c.isalnum()) in canon:
+            return hz
+    return None
+
+
 @mcp.tool()
 def search_aprs(
     since_hours: float = 1.0,
@@ -91,8 +102,11 @@ def predict_passes(
     Call this for "when is the next ISS pass", "can I work AO-91 tonight",
     or any antenna/schedule planning. `satellite` is a NORAD id ("25544")
     or a case-insensitive name fragment ("iss", "ao-91"); an ambiguous
-    fragment fails with the candidate list. Times are UTC. Pass `freq_hz`
-    (e.g. 145800000) to include Doppler-corrected tuning at AOS/TCA/LOS.
+    fragment fails with the candidate list. Times are UTC. When the band
+    plan knows the bird's downlink, every row carries known_downlink_hz —
+    USE THAT for schedule_capture and freq_hz (the ISS packet digipeater
+    is 145825000; 145800000 is its voice/SSTV downlink — decoders care).
+    Pass `freq_hz` to include Doppler-corrected tuning at AOS/TCA/LOS.
     min_elevation_deg=10 hides horizon-scraping passes; raise it to 30+ for
     "worth grabbing the Arrow" quality. If results seem off, check
     tle_age_days — stale elements mean stale predictions (refresh with the
@@ -119,6 +133,7 @@ def predict_passes(
         )
 
     tle = matches[0]
+    downlink = _known_downlink(tle.name)
     out = []
     for p in predict(
         tle, cfg.lat, cfg.lon, cfg.alt_m,
@@ -136,6 +151,8 @@ def predict_passes(
             "los_azimuth_deg": p.los_az_deg,
             "tle_age_days": round((now - tle.epoch).total_seconds() / 86400, 1),
         }
+        if downlink:
+            row["known_downlink_hz"] = downlink
         if freq_hz:
             row["doppler_hz"] = {
                 "aos": round(doppler_shift_hz(tle, cfg.lat, cfg.lon, cfg.alt_m, at=p.aos_utc, freq_hz=freq_hz)),
@@ -181,7 +198,8 @@ def schedule_capture(
     """Schedule an RF recording (e.g. an ISS pass from predict_passes).
 
     Call this after choosing a pass: start_utc is ISO 8601 UTC (use the
-    AOS), duration_s the pass length. The scheduler daemon preempts ambient
+    AOS), duration_s the pass length, freq_hz the pass's known_downlink_hz
+    when predict_passes provides one. The scheduler daemon preempts ambient
     listening, records a WAV, and hands the radio back. Overlapping the
     existing schedule fails with the conflicting capture ids — cancel first
     or pick another pass. Pass an idempotency_key (the pass_id works well)
