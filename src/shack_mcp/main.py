@@ -10,6 +10,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from shack_mcp import __version__
 from shack_mcp.store.db import connect, init_db
 
 DATA_TABLES = ("aprs_frames", "spots", "tles", "passes", "captures", "commands")
@@ -204,6 +205,11 @@ def _cmd_passes(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_version(_args: argparse.Namespace) -> int:
+    print(__version__)
+    return 0
+
+
 def _cmd_mcp(_args: argparse.Namespace) -> int:
     from shack_mcp.server.app import run
 
@@ -307,6 +313,9 @@ def cli(argv: list[str] | None = None) -> int:
     passes.add_argument("--min-el", type=float, default=10.0,
                         help="ignore passes peaking below this elevation")
     passes.set_defaults(func=_cmd_passes)
+
+    version = sub.add_parser("version", help="print the package version")
+    version.set_defaults(func=_cmd_version)
 
     mcp_cmd = sub.add_parser("mcp", help="serve MCP over stdio (for clients)")
     mcp_cmd.set_defaults(func=_cmd_mcp)
