@@ -1,6 +1,13 @@
 """CLI: `shack db init` creates the schema; `shack status` reads it back."""
 
+from shack_mcp import __version__
 from shack_mcp.main import cli
+
+
+def test_version_prints_package_version(capsys):
+    rc = cli(["version"])
+    assert rc == 0
+    assert __version__ in capsys.readouterr().out
 
 
 def test_db_init_creates_schema(tmp_path):
