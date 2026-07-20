@@ -16,6 +16,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
@@ -23,9 +25,14 @@ jobs:
             1. Read the issue and this repo's CLAUDE.md (the Engineering Law + teaching-layer rules).
             2. Verify the issue meets the agent-ready rubric: single concern; clear acceptance
                criterion; no schema migration, money/live path, persona voice, or secrets/auth;
-               no unsettled design decision. If it fails, comment why and STOP.
+               no unsettled design decision. If it fails, post the reason with
+               `gh issue comment ${{ github.event.issue.number }}` and STOP — do not open a PR.
             3. Otherwise implement it TDD-first (write the failing test, then the code) on a new
-               branch named agent/issue-${{ github.event.issue.number }}.
-            4. Open a pull request that links the issue with "Closes #${{ github.event.issue.number }}".
+               branch: `git checkout -b agent/issue-${{ github.event.issue.number }}`, then commit
+               and `git push -u origin` that branch.
+            4. Open a pull request with `gh pr create` whose body links the issue with
+               "Closes #${{ github.event.issue.number }}".
             5. NEVER merge. Never modify challenges/ stubs. Never commit .env, *.db, or *.wav.
-          claude_args: "--max-turns 25"
+          claude_args: |
+            --allowedTools "Read,Write,Edit,Glob,Grep,Bash"
+            --max-turns 25
